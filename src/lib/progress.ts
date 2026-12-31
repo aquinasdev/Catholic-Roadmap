@@ -192,12 +192,28 @@ export function saveProgress(
   }
 }
 
+function extractLegacyTopicId(topicKey: string): string | null {
+  const colonIndex = topicKey.indexOf(':');
+  if (colonIndex === -1) {
+    return null;
+  }
+  const topicId = topicKey.slice(colonIndex + 1);
+  return topicId.length > 0 ? topicId : null;
+}
+
 export function getTopicProgress(
   topicId: string,
   data?: ProgressStoreData,
 ): TopicProgress {
   const store = data ?? loadProgress();
-  return store.topics[topicId] ?? getDefaultTopicProgress();
+  if (store.topics[topicId]) {
+    return store.topics[topicId];
+  }
+  const legacyId = extractLegacyTopicId(topicId);
+  if (legacyId && store.topics[legacyId]) {
+    return store.topics[legacyId];
+  }
+  return getDefaultTopicProgress();
 }
 
 export function updateTopicProgress(
@@ -206,7 +222,11 @@ export function updateTopicProgress(
   storage: Storage | undefined = getDefaultStorage(),
 ): ProgressStoreData {
   const currentStore = loadProgress(storage);
-  const existing = currentStore.topics[topicId] ?? getDefaultTopicProgress();
+  const legacyId = extractLegacyTopicId(topicId);
+  const existing =
+    currentStore.topics[topicId] ??
+    (legacyId ? currentStore.topics[legacyId] : undefined) ??
+    getDefaultTopicProgress();
   const timestamp = nowIso();
 
   const updatedTopic: TopicProgress = {
@@ -215,13 +235,18 @@ export function updateTopicProgress(
     updatedAt: timestamp,
   };
 
+  const nextTopics: Record<string, TopicProgress> = {
+    ...currentStore.topics,
+    [topicId]: updatedTopic,
+  };
+  if (legacyId && legacyId !== topicId && legacyId in nextTopics) {
+    delete nextTopics[legacyId];
+  }
+
   const nextStore: ProgressStoreData = {
     version: 1,
     updatedAt: timestamp,
-    topics: {
-      ...currentStore.topics,
-      [topicId]: updatedTopic,
-    },
+    topics: nextTopics,
   };
 
   saveProgress(nextStore, storage);

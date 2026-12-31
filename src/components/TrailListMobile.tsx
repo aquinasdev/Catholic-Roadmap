@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
 import type { CurriculumTopic, CurriculumTrail } from '../lib/curriculum.ts';
+import type { TrailGraph, TrailGraphNode } from '../lib/graph.ts';
 import { TOPIC_STATUS_LABELS, type TopicStatus } from '../lib/progress.ts';
 import { useProgress } from '../lib/useProgress.ts';
 
 export interface TrailListMobileProps {
   topics: CurriculumTopic[];
   trails?: CurriculumTrail[];
+  trailGraphs?: Record<string, TrailGraph>;
 }
 
 type StatusFilter = 'all' | TopicStatus;
@@ -25,40 +27,118 @@ const STATUS_BUTTON_ACTIVE: Record<TopicStatus, string> = {
   done: 'border-emerald-700 bg-emerald-700 text-white',
 };
 
+interface LocalLevelItem {
+  topic: CurriculumTopic;
+  level: number;
+}
+
 export default function TrailListMobile({
   topics,
   trails = [],
+  trailGraphs,
 }: TrailListMobileProps) {
   const { getProgress, setStatus } = useProgress();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedTrailId, setSelectedTrailId] = useState<string>('all');
 
-  const topicsById = useMemo(() => {
+  const topicsByKey = useMemo(() => {
     const map = new Map<string, CurriculumTopic>();
     for (const topic of topics) {
-      map.set(topic.id, topic);
+      map.set(topic.key, topic);
     }
     return map;
   }, [topics]);
 
+  const trailsById = useMemo(() => {
+    const map = new Map<string, CurriculumTrail>();
+    for (const trail of trails) {
+      map.set(trail.id, trail);
+    }
+    return map;
+  }, [trails]);
+
+  const { externalNodes, localItems } = useMemo<{
+    externalNodes: TrailGraphNode[];
+    localItems: LocalLevelItem[];
+  }>(() => {
+    if (selectedTrailId === 'all') {
+      return {
+        externalNodes: [],
+        localItems: topics.map((topic) => ({ topic, level: topic.level })),
+      };
+    }
+
+    const trailGraph = trailGraphs?.[selectedTrailId];
+    if (trailGraph) {
+      const extNodes = trailGraph.nodes.filter(
+        (node) => node.kind === 'external',
+      );
+      const locItems: LocalLevelItem[] = [];
+      for (const node of trailGraph.nodes) {
+        if (node.kind !== 'local') {
+          continue;
+        }
+        const topic = topicsByKey.get(node.key);
+        if (topic) {
+          locItems.push({ topic, level: node.level });
+        }
+      }
+      return { externalNodes: extNodes, localItems: locItems };
+    }
+
+    const filteredTopics = topics.filter(
+      (topic) => topic.trailId === selectedTrailId,
+    );
+    const extKeys = new Set<string>();
+    for (const topic of filteredTopics) {
+      for (const prereq of topic.normalizedPrerequisites) {
+        if (prereq.isExternal && topicsByKey.has(prereq.key)) {
+          extKeys.add(prereq.key);
+        }
+      }
+    }
+
+    const extNodes: TrailGraphNode[] = Array.from(extKeys)
+      .sort((a, b) => a.localeCompare(b))
+      .map((key) => {
+        const topic = topicsByKey.get(key)!;
+        return {
+          key,
+          id: topic.id,
+          trailId: topic.trailId,
+          title: topic.title,
+          kind: 'external',
+          level: 0,
+        };
+      });
+
+    return {
+      externalNodes: extNodes,
+      localItems: filteredTopics.map((topic) => ({
+        topic,
+        level: topic.level,
+      })),
+    };
+  }, [selectedTrailId, topics, topicsByKey, trailGraphs]);
+
   const levelGroups = useMemo(() => {
-    const byLevel = new Map<number, CurriculumTopic[]>();
+    const byLevel = new Map<number, LocalLevelItem[]>();
 
-    for (const topic of topics) {
-      if (selectedTrailId !== 'all' && topic.trailId !== selectedTrailId) {
+    for (const item of localItems) {
+      if (
+        statusFilter !== 'all' &&
+        getProgress(item.topic.key).status !== statusFilter
+      ) {
         continue;
       }
-      if (statusFilter !== 'all' && getProgress(topic.id).status !== statusFilter) {
-        continue;
-      }
 
-      const list = byLevel.get(topic.level) ?? [];
-      list.push(topic);
-      byLevel.set(topic.level, list);
+      const list = byLevel.get(item.level) ?? [];
+      list.push(item);
+      byLevel.set(item.level, list);
     }
 
     return Array.from(byLevel.entries()).sort((a, b) => a[0] - b[0]);
-  }, [topics, selectedTrailId, statusFilter, getProgress]);
+  }, [localItems, statusFilter, getProgress]);
 
   if (topics.length === 0) {
     return (
@@ -147,19 +227,92 @@ export default function TrailListMobile({
         )}
       </div>
 
+      {externalNodes.length > 0 && (
+        <section
+          aria-labelledby="externos-heading"
+          className="space-y-3 rounded-xl border border-dashed border-stone-300 bg-stone-50/90 p-4"
+        >
+          <header className="space-y-0.5">
+            <h2
+              id="externos-heading"
+              className="text-sm font-semibold text-stone-900"
+            >
+              Antes de começar (de outras trilhas)
+            </h2>
+            <p className="text-xs text-stone-500">
+              Pré-requisitos recomendados em outras trilhas antes de avançar
+              nesta trilha.
+            </p>
+          </header>
+
+          <ul className="space-y-2">
+            {externalNodes.map((node) => {
+              const progress = getProgress(node.key);
+              const isDone = progress.status === 'done';
+              const originTrail =
+                trailsById.get(node.trailId)?.title ??
+                topicsByKey.get(node.key)?.trailTitle ??
+                node.trailId;
+
+              return (
+                <li
+                  key={node.key}
+                  className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 ${
+                    isDone
+                      ? 'border-emerald-200 bg-emerald-50/60'
+                      : 'border-stone-200 bg-white'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-[11px] font-medium text-stone-500">
+                      {originTrail}
+                    </p>
+                    <a
+                      href={`/topics/${node.id}`}
+                      className="block truncate text-sm font-semibold text-stone-900 hover:underline"
+                    >
+                      {node.title}
+                    </a>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        isDone
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-stone-100 text-stone-600'
+                      }`}
+                    >
+                      {isDone
+                        ? '✓ Concluído'
+                        : TOPIC_STATUS_LABELS[progress.status]}
+                    </span>
+                    <a
+                      href={`/topics/${node.id}`}
+                      className="text-xs font-semibold text-stone-700 hover:text-stone-950"
+                      aria-label={`Abrir ${node.title}`}
+                    >
+                      →
+                    </a>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       {levelGroups.length === 0 ? (
         <div className="rounded-xl border border-stone-200 bg-white px-4 py-10 text-center text-sm text-stone-600">
           Nenhum tópico encontrado para os filtros selecionados.
         </div>
       ) : (
-        levelGroups.map(([level, levelTopics]) => {
-          const allTopicsInLevel = topics.filter(
-            (topic) =>
-              topic.level === level &&
-              (selectedTrailId === 'all' || topic.trailId === selectedTrailId),
+        levelGroups.map(([level, levelItems]) => {
+          const allTopicsInLevel = localItems.filter(
+            (item) => item.level === level,
           );
           const doneInLevel = allTopicsInLevel.filter(
-            (topic) => getProgress(topic.id).status === 'done',
+            (item) => getProgress(item.topic.key).status === 'done',
           ).length;
 
           return (
@@ -179,7 +332,7 @@ export default function TrailListMobile({
                   <p className="text-xs text-stone-500">
                     {level === 0
                       ? 'Fundamentos sem pré-requisitos anteriores'
-                      : `Depende de tópicos de níveis anteriores`}
+                      : 'Depende de tópicos de níveis anteriores'}
                   </p>
                 </div>
                 <span className="shrink-0 rounded-full bg-stone-100 px-2.5 py-0.5 text-xs font-medium text-stone-700">
@@ -188,13 +341,13 @@ export default function TrailListMobile({
               </header>
 
               <ul className="space-y-3">
-                {levelTopics.map((topic) => {
-                  const progress = getProgress(topic.id);
+                {levelItems.map(({ topic }) => {
+                  const progress = getProgress(topic.key);
                   const hasNotes = progress.notes.trim().length > 0;
 
                   return (
                     <li
-                      key={topic.id}
+                      key={topic.key}
                       className="rounded-xl border border-stone-200 bg-white p-4 shadow-xs"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-500">
@@ -225,29 +378,47 @@ export default function TrailListMobile({
                         {topic.summary}
                       </p>
 
-                      {topic.prerequisites.length > 0 && (
+                      {topic.normalizedPrerequisites.length > 0 && (
                         <div className="mt-3 flex flex-wrap items-center gap-1.5">
                           <span className="text-[11px] font-medium text-stone-500">
                             Pré-requisitos:
                           </span>
-                          {topic.prerequisites.map((prereqId) => {
-                            const prereq = topicsById.get(prereqId);
+                          {topic.normalizedPrerequisites.map((prereq) => {
+                            const prereqTopic = topicsByKey.get(prereq.key);
                             const prereqDone =
-                              getProgress(prereqId).status === 'done';
+                              getProgress(prereq.key).status === 'done';
+                            const originTrail = prereq.isExternal
+                              ? (trailsById.get(prereq.trailId)?.title ??
+                                prereqTopic?.trailTitle ??
+                                prereq.trailId)
+                              : null;
+
                             return (
                               <a
-                                key={prereqId}
-                                href={prereq?.href ?? `/topics/${prereqId}`}
+                                key={prereq.key}
+                                href={
+                                  prereqTopic?.href ??
+                                  `/topics/${prereq.topicId}`
+                                }
                                 className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition ${
                                   prereqDone
                                     ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                    : 'border-stone-200 bg-stone-50 text-stone-700'
+                                    : prereq.isExternal
+                                      ? 'border-dashed border-stone-300 bg-stone-50 text-stone-700'
+                                      : 'border-stone-200 bg-stone-50 text-stone-700'
                                 }`}
                               >
                                 <span aria-hidden="true">
                                   {prereqDone ? '✓' : '○'}
                                 </span>
-                                {prereq?.title ?? prereqId}
+                                <span>
+                                  {prereqTopic?.title ?? prereq.topicId}
+                                </span>
+                                {originTrail && (
+                                  <span className="text-[10px] text-stone-500">
+                                    ({originTrail})
+                                  </span>
+                                )}
                               </a>
                             );
                           })}
@@ -265,7 +436,7 @@ export default function TrailListMobile({
                             <button
                               key={status}
                               type="button"
-                              onClick={() => setStatus(topic.id, status)}
+                              onClick={() => setStatus(topic.key, status)}
                               aria-pressed={active}
                               className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-medium transition ${
                                 active

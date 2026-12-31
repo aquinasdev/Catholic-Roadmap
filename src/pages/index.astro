@@ -5,8 +5,8 @@ import TrailListMobile from '../components/TrailListMobile.tsx';
 import ProgressControls from '../components/ProgressControls.tsx';
 import { loadValidatedCurriculum } from '../lib/curriculum.ts';
 
-const { topics, trails, validation } = await loadValidatedCurriculum();
-const topicIds = topics.map((topic) => topic.id);
+const { topics, trails, trailGraphs, validation } = await loadValidatedCurriculum();
+const topicIds = topics.map((topic) => topic.key);
 const levelCount = validation.maxLevel >= 0 ? validation.maxLevel + 1 : 0;
 ---
 
@@ -65,6 +65,7 @@ const levelCount = validation.maxLevel >= 0 ? validation.maxLevel + 1 : 0;
         client:media="(min-width: 768px)"
         topics={topics}
         trails={trails}
+        trailGraphs={trailGraphs}
       />
     </section>
 
@@ -76,6 +77,7 @@ const levelCount = validation.maxLevel >= 0 ? validation.maxLevel + 1 : 0;
         client:media="(max-width: 767px)"
         topics={topics}
         trails={trails}
+        trailGraphs={trailGraphs}
       />
     </section>
   </div>

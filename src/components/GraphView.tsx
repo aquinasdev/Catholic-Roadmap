@@ -15,8 +15,15 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import type { CurriculumTopic, CurriculumTrail } from '../lib/curriculum.ts';
+import type {
+  TrailGraph,
+  TrailGraphEdge,
+  TrailGraphNode,
+} from '../lib/graph.ts';
 import {
   computeDagreLayout,
+  EXTERNAL_NODE_HEIGHT,
+  EXTERNAL_NODE_WIDTH,
   NODE_HEIGHT,
   NODE_WIDTH,
 } from '../lib/graphLayout.ts';
@@ -26,15 +33,31 @@ import { useProgress } from '../lib/useProgress.ts';
 export interface GraphViewProps {
   topics: CurriculumTopic[];
   trails?: CurriculumTrail[];
+  trailGraphs?: Record<string, TrailGraph>;
 }
 
 interface TopicFlowNodeData extends Record<string, unknown> {
+  kind: 'local';
   topic: CurriculumTopic;
+  level: number;
   status: TopicStatus;
   hasNotes: boolean;
 }
 
+interface ExternalTopicFlowNodeData extends Record<string, unknown> {
+  kind: 'external';
+  key: string;
+  id: string;
+  trailId: string;
+  trailTitle: string;
+  title: string;
+  href: string;
+  isDone: boolean;
+}
+
 type TopicFlowNodeType = Node<TopicFlowNodeData, 'topic'>;
+type ExternalTopicFlowNodeType = Node<ExternalTopicFlowNodeData, 'external'>;
+type AnyFlowNode = TopicFlowNodeType | ExternalTopicFlowNodeType;
 
 const STATUS_ORDER: readonly TopicStatus[] = ['todo', 'reading', 'done'];
 
@@ -63,7 +86,7 @@ const STATUS_NODE_STYLES: Record<
 };
 
 function TopicFlowNode({ data, selected }: NodeProps<TopicFlowNodeType>) {
-  const { topic, status, hasNotes } = data;
+  const { topic, level, status, hasNotes } = data;
   const styles = STATUS_NODE_STYLES[status];
 
   return (
@@ -83,7 +106,7 @@ function TopicFlowNode({ data, selected }: NodeProps<TopicFlowNodeType>) {
 
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[10px] font-semibold uppercase tracking-wide text-stone-500">
-          Nível {topic.level} · {topic.phaseTitle}
+          Nível {level} · {topic.phaseTitle}
         </span>
         <span
           className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${styles.badge}`}
@@ -118,59 +141,303 @@ function TopicFlowNode({ data, selected }: NodeProps<TopicFlowNodeType>) {
   );
 }
 
+function ExternalTopicFlowNode({
+  data,
+  selected,
+}: NodeProps<ExternalTopicFlowNodeType>) {
+  const { trailTitle, title, href, isDone } = data;
+
+  return (
+    <div
+      style={{ width: EXTERNAL_NODE_WIDTH, height: EXTERNAL_NODE_HEIGHT }}
+      className={`group flex flex-col justify-between rounded-xl border-2 border-dashed px-3.5 py-2.5 text-left transition ${
+        isDone
+          ? 'border-emerald-400/80 bg-emerald-50/50 text-stone-800'
+          : 'border-stone-300 bg-stone-100/80 text-stone-800'
+      } ${
+        selected
+          ? 'ring-2 ring-stone-900/15 ring-offset-1 shadow-sm'
+          : 'hover:border-stone-400'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-[10px] font-medium uppercase tracking-wide text-stone-500">
+          De: {trailTitle}
+        </span>
+        <span
+          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+            isDone
+              ? 'bg-emerald-100 text-emerald-800'
+              : 'bg-stone-200/80 text-stone-600'
+          }`}
+        >
+          {isDone ? '✓ Concluído' : '○ De outra trilha'}
+        </span>
+      </div>
+
+      <h3 className="line-clamp-2 text-xs font-semibold leading-snug text-stone-800">
+        {title}
+      </h3>
+
+      <div className="flex items-center justify-end text-[11px]">
+        <a
+          href={href}
+          onClick={(event) => event.stopPropagation()}
+          className="shrink-0 font-medium text-stone-600 underline-offset-2 hover:text-stone-950 hover:underline"
+        >
+          Ir ao tópico →
+        </a>
+      </div>
+
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        className="!h-2 !w-2 !border-white !bg-stone-400"
+      />
+    </div>
+  );
+}
+
 const nodeTypes = {
   topic: TopicFlowNode,
+  external: ExternalTopicFlowNode,
 };
 
-export default function GraphView({ topics, trails = [] }: GraphViewProps) {
+function buildFallbackTrailSubgraph(
+  trailId: string,
+  topics: CurriculumTopic[],
+  topicsByKey: Map<string, CurriculumTopic>,
+): { nodes: TrailGraphNode[]; edges: TrailGraphEdge[] } {
+  const localTopics = topics.filter((topic) => topic.trailId === trailId);
+  const externalKeys = new Set<string>();
+  const edges: TrailGraphEdge[] = [];
+
+  for (const topic of localTopics) {
+    for (const prereq of topic.normalizedPrerequisites) {
+      if (!topicsByKey.has(prereq.key)) {
+        continue;
+      }
+      if (prereq.isExternal) {
+        externalKeys.add(prereq.key);
+      }
+      edges.push({
+        id: `${prereq.key}->${topic.key}`,
+        source: prereq.key,
+        target: topic.key,
+        isExternal: prereq.isExternal,
+      });
+    }
+  }
+
+  const dependents = new Map<string, string[]>();
+  const inDegree = new Map<string, number>();
+  const levels = new Map<string, number>();
+
+  for (const extKey of externalKeys) {
+    dependents.set(extKey, []);
+    inDegree.set(extKey, 0);
+    levels.set(extKey, 0);
+  }
+  for (const topic of localTopics) {
+    dependents.set(topic.key, []);
+    inDegree.set(topic.key, 0);
+    levels.set(topic.key, 0);
+  }
+  for (const edge of edges) {
+    dependents.get(edge.source)?.push(edge.target);
+    inDegree.set(edge.target, (inDegree.get(edge.target) ?? 0) + 1);
+  }
+
+  const queue = Array.from(inDegree.entries())
+    .filter(([, degree]) => degree === 0)
+    .map(([key]) => key);
+
+  let head = 0;
+  while (head < queue.length) {
+    const current = queue[head++];
+    const currentLevel = levels.get(current) ?? 0;
+    for (const next of dependents.get(current) ?? []) {
+      const candidate = currentLevel + 1;
+      if (candidate > (levels.get(next) ?? 0)) {
+        levels.set(next, candidate);
+      }
+      const nextDegree = (inDegree.get(next) ?? 0) - 1;
+      inDegree.set(next, nextDegree);
+      if (nextDegree === 0) {
+        queue.push(next);
+      }
+    }
+  }
+
+  const externalNodes: TrailGraphNode[] = Array.from(externalKeys)
+    .sort((a, b) => a.localeCompare(b))
+    .map((key) => {
+      const topic = topicsByKey.get(key)!;
+      return {
+        key,
+        id: topic.id,
+        trailId: topic.trailId,
+        title: topic.title,
+        kind: 'external',
+        level: 0,
+      };
+    });
+
+  const localNodes: TrailGraphNode[] = localTopics.map((topic) => ({
+    key: topic.key,
+    id: topic.id,
+    trailId: topic.trailId,
+    title: topic.title,
+    kind: 'local',
+    level: levels.get(topic.key) ?? 0,
+  }));
+
+  return { nodes: [...externalNodes, ...localNodes], edges };
+}
+
+export default function GraphView({
+  topics,
+  trails = [],
+  trailGraphs,
+}: GraphViewProps) {
   const [mounted, setMounted] = useState(false);
   const [selectedTrailId, setSelectedTrailId] = useState<string>('all');
-  const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
+  const [selectedTopicKey, setSelectedTopicKey] = useState<string | null>(null);
   const { getProgress, setStatus } = useProgress();
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  const visibleTopics = useMemo(() => {
-    if (selectedTrailId === 'all') {
-      return topics;
-    }
-    return topics.filter((topic) => topic.trailId === selectedTrailId);
-  }, [topics, selectedTrailId]);
-
-  const layout = useMemo(
-    () => computeDagreLayout(visibleTopics),
-    [visibleTopics],
-  );
-
-  const topicsById = useMemo(() => {
+  const topicsByKey = useMemo(() => {
     const map = new Map<string, CurriculumTopic>();
     for (const topic of topics) {
-      map.set(topic.id, topic);
+      map.set(topic.key, topic);
     }
     return map;
   }, [topics]);
 
-  const nodes: TopicFlowNodeType[] = useMemo(
-    () =>
-      visibleTopics.map((topic) => {
-        const progress = getProgress(topic.id);
-        return {
-          id: topic.id,
-          type: 'topic',
-          position: layout.positions[topic.id] ?? { x: 0, y: 0 },
+  const trailsById = useMemo(() => {
+    const map = new Map<string, CurriculumTrail>();
+    for (const trail of trails) {
+      map.set(trail.id, trail);
+    }
+    return map;
+  }, [trails]);
+
+  const visibleGraph = useMemo<{
+    nodes: TrailGraphNode[];
+    edges: TrailGraphEdge[];
+  }>(() => {
+    if (selectedTrailId === 'all') {
+      const allNodes: TrailGraphNode[] = topics.map((topic) => ({
+        key: topic.key,
+        id: topic.id,
+        trailId: topic.trailId,
+        title: topic.title,
+        kind: 'local',
+        level: topic.level,
+      }));
+      const allEdges: TrailGraphEdge[] = [];
+      for (const topic of topics) {
+        for (const prereq of topic.normalizedPrerequisites) {
+          if (!topicsByKey.has(prereq.key)) {
+            continue;
+          }
+          allEdges.push({
+            id: `${prereq.key}->${topic.key}`,
+            source: prereq.key,
+            target: topic.key,
+            isExternal: prereq.isExternal,
+          });
+        }
+      }
+      return { nodes: allNodes, edges: allEdges };
+    }
+
+    const precomputed = trailGraphs?.[selectedTrailId];
+    if (precomputed) {
+      return {
+        nodes: precomputed.nodes,
+        edges: precomputed.edges,
+      };
+    }
+
+    return buildFallbackTrailSubgraph(selectedTrailId, topics, topicsByKey);
+  }, [selectedTrailId, topics, topicsByKey, trailGraphs]);
+
+  const hasExternalNodes = useMemo(
+    () => visibleGraph.nodes.some((node) => node.kind === 'external'),
+    [visibleGraph.nodes],
+  );
+
+  const layout = useMemo(
+    () => computeDagreLayout(visibleGraph.nodes, visibleGraph.edges),
+    [visibleGraph.nodes, visibleGraph.edges],
+  );
+
+  const nodes: AnyFlowNode[] = useMemo(() => {
+    const result: AnyFlowNode[] = [];
+
+    for (const graphNode of visibleGraph.nodes) {
+      const position = layout.positions[graphNode.key] ?? { x: 0, y: 0 };
+
+      if (graphNode.kind === 'external') {
+        const progress = getProgress(graphNode.key);
+        const trailTitle =
+          trailsById.get(graphNode.trailId)?.title ??
+          topicsByKey.get(graphNode.key)?.trailTitle ??
+          graphNode.trailId;
+
+        result.push({
+          id: graphNode.key,
+          type: 'external',
+          position,
           data: {
-            topic,
-            status: progress.status,
-            hasNotes: progress.notes.trim().length > 0,
+            kind: 'external',
+            key: graphNode.key,
+            id: graphNode.id,
+            trailId: graphNode.trailId,
+            trailTitle,
+            title: graphNode.title,
+            href: `/topics/${graphNode.id}`,
+            isDone: progress.status === 'done',
           },
           draggable: false,
           selectable: true,
-        };
-      }),
-    [visibleTopics, layout.positions, getProgress],
-  );
+        });
+        continue;
+      }
+
+      const topic = topicsByKey.get(graphNode.key);
+      if (!topic) {
+        continue;
+      }
+      const progress = getProgress(topic.key);
+      result.push({
+        id: topic.key,
+        type: 'topic',
+        position,
+        data: {
+          kind: 'local',
+          topic,
+          level: graphNode.level,
+          status: progress.status,
+          hasNotes: progress.notes.trim().length > 0,
+        },
+        draggable: false,
+        selectable: true,
+      });
+    }
+
+    return result;
+  }, [
+    visibleGraph.nodes,
+    layout.positions,
+    getProgress,
+    topicsByKey,
+    trailsById,
+  ]);
 
   const edges: Edge[] = useMemo(
     () =>
@@ -192,16 +459,17 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
           style: {
             stroke: strokeColor,
             strokeWidth: sourceDone ? 2 : 1.5,
+            ...(edge.isExternal ? { strokeDasharray: '6 4' } : {}),
           },
         };
       }),
     [layout.edges, getProgress],
   );
 
-  const selectedTopic = selectedTopicId
-    ? (topicsById.get(selectedTopicId) ?? null)
+  const selectedTopic = selectedTopicKey
+    ? (topicsByKey.get(selectedTopicKey) ?? null)
     : null;
-  const selectedProgress = selectedTopic ? getProgress(selectedTopic.id) : null;
+  const selectedProgress = selectedTopic ? getProgress(selectedTopic.key) : null;
 
   if (topics.length === 0) {
     return (
@@ -250,14 +518,14 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
         fitViewOptions={{ padding: 0.2 }}
         minZoom={0.2}
         maxZoom={1.6}
-        onNodeClick={(_event, node) => setSelectedTopicId(node.id)}
+        onNodeClick={(_event, node) => setSelectedTopicKey(node.id)}
         onNodeDoubleClick={(_event, node) => {
-          const target = topicsById.get(node.id);
+          const target = topicsByKey.get(node.id);
           if (target) {
             window.location.assign(target.href);
           }
         }}
-        onPaneClick={() => setSelectedTopicId(null)}
+        onPaneClick={() => setSelectedTopicKey(null)}
         proOptions={{ hideAttribution: true }}
       >
         <Background
@@ -271,7 +539,13 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
           pannable
           zoomable
           nodeColor={(node) => {
-            const data = node.data as TopicFlowNodeData | undefined;
+            const data = node.data as
+              | TopicFlowNodeData
+              | ExternalTopicFlowNodeData
+              | undefined;
+            if (data?.kind === 'external') {
+              return data.isDone ? '#6ee7b7' : '#d6d3d1';
+            }
             const status: TopicStatus = data?.status ?? 'todo';
             return STATUS_NODE_STYLES[status].minimap;
           }}
@@ -287,7 +561,7 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
               type="button"
               onClick={() => {
                 setSelectedTrailId('all');
-                setSelectedTopicId(null);
+                setSelectedTopicKey(null);
               }}
               className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                 selectedTrailId === 'all'
@@ -303,7 +577,7 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
                 type="button"
                 onClick={() => {
                   setSelectedTrailId(trail.id);
-                  setSelectedTopicId(null);
+                  setSelectedTopicKey(null);
                 }}
                 className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                   selectedTrailId === trail.id
@@ -319,7 +593,7 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
 
         <Panel
           position="bottom-left"
-          className="flex items-center gap-3 rounded-lg border border-stone-200 bg-white/95 px-3 py-1.5 text-xs text-stone-600 shadow-xs backdrop-blur-xs"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-stone-200 bg-white/95 px-3 py-1.5 text-xs text-stone-600 shadow-xs backdrop-blur-xs"
         >
           {STATUS_ORDER.map((status) => (
             <span key={status} className="inline-flex items-center gap-1.5">
@@ -330,6 +604,15 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
               {TOPIC_STATUS_LABELS[status]}
             </span>
           ))}
+          {hasExternalNodes && (
+            <span className="inline-flex items-center gap-1.5 border-l border-stone-200 pl-3 text-stone-500">
+              <span
+                className="h-2.5 w-2.5 rounded-sm border border-dashed border-stone-400 bg-stone-100"
+                aria-hidden="true"
+              />
+              Pré-requisito externo
+            </span>
+          )}
         </Panel>
       </ReactFlow>
 
@@ -352,7 +635,7 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
             </div>
             <button
               type="button"
-              onClick={() => setSelectedTopicId(null)}
+              onClick={() => setSelectedTopicKey(null)}
               aria-label="Fechar painel do tópico"
               className="cursor-pointer rounded-md p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
             >
@@ -375,7 +658,7 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
                   <button
                     key={status}
                     type="button"
-                    onClick={() => setStatus(selectedTopic.id, status)}
+                    onClick={() => setStatus(selectedTopic.key, status)}
                     className={`cursor-pointer rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
                       active
                         ? 'border-stone-900 bg-stone-900 text-white'
@@ -389,20 +672,25 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
             </div>
           </div>
 
-          {selectedTopic.prerequisites.length > 0 && (
+          {selectedTopic.normalizedPrerequisites.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-stone-500">
                 Pré-requisitos
               </p>
               <ul className="space-y-1">
-                {selectedTopic.prerequisites.map((prereqId) => {
-                  const prereq = topicsById.get(prereqId);
-                  const prereqDone = getProgress(prereqId).status === 'done';
+                {selectedTopic.normalizedPrerequisites.map((prereq) => {
+                  const prereqTopic = topicsByKey.get(prereq.key);
+                  const prereqDone = getProgress(prereq.key).status === 'done';
+                  const originTrail = prereq.isExternal
+                    ? (trailsById.get(prereq.trailId)?.title ??
+                      prereqTopic?.trailTitle ??
+                      prereq.trailId)
+                    : null;
                   return (
-                    <li key={prereqId} className="text-xs">
+                    <li key={prereq.key} className="text-xs">
                       <a
-                        href={prereq?.href ?? `/topics/${prereqId}`}
-                        className="inline-flex items-center gap-1.5 text-stone-700 hover:text-stone-950 hover:underline"
+                        href={prereqTopic?.href ?? `/topics/${prereq.topicId}`}
+                        className="inline-flex flex-wrap items-center gap-1.5 text-stone-700 hover:text-stone-950 hover:underline"
                       >
                         <span
                           className={
@@ -412,7 +700,12 @@ export default function GraphView({ topics, trails = [] }: GraphViewProps) {
                         >
                           {prereqDone ? '✓' : '○'}
                         </span>
-                        {prereq?.title ?? prereqId}
+                        <span>{prereqTopic?.title ?? prereq.topicId}</span>
+                        {originTrail && (
+                          <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium text-stone-500">
+                            {originTrail}
+                          </span>
+                        )}
                       </a>
                     </li>
                   );

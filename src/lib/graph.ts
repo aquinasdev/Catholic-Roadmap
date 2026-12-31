@@ -1,4 +1,9 @@
-import type { Trail } from '../schemas/content.ts';
+import {
+  normalizePrereq,
+  toTopicKey,
+  type NormalizedPrereq,
+  type Trail,
+} from '../schemas/content.ts';
 
 export interface GraphNodeInput {
   id: string;
@@ -20,8 +25,34 @@ export interface GraphValidationResult {
   nodesByLevel: Record<number, string[]>;
 }
 
-function formatLocation(id: string, filePath?: string): string {
-  return filePath ? `"${id}" (${filePath})` : `"${id}"`;
+export interface TrailGraphNode {
+  key: string;
+  id: string;
+  trailId: string;
+  title: string;
+  kind: 'local' | 'external';
+  level: number;
+}
+
+export interface TrailGraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  isExternal: boolean;
+}
+
+export interface TrailGraph {
+  trailId: string;
+  nodes: TrailGraphNode[];
+  edges: TrailGraphEdge[];
+}
+
+export interface GeneratedGraphsData {
+  trails: Record<string, TrailGraph>;
+}
+
+function formatLocation(key: string, filePath?: string): string {
+  return filePath ? `"${key}" (${filePath})` : `"${key}"`;
 }
 
 function findCyclePath(
@@ -86,16 +117,17 @@ export function validateGraph(
   const errors: string[] = [];
   const nodeMap = new Map<string, GraphNodeInput>();
 
-  // 1. Detect duplicate topic IDs
+  // 1. Detect duplicate canonical topic keys (trailId:id)
   for (const node of nodes) {
-    const existing = nodeMap.get(node.id);
+    const nodeKey = toTopicKey(node.trailId, node.id);
+    const existing = nodeMap.get(nodeKey);
     if (existing) {
       errors.push(
-        `ID de tópico duplicado: ${formatLocation(node.id, node.filePath)} conflita com ${formatLocation(existing.id, existing.filePath)}.`,
+        `Chave de tópico duplicada: ${formatLocation(nodeKey, node.filePath)} conflita com ${formatLocation(nodeKey, existing.filePath)}.`,
       );
       continue;
     }
-    nodeMap.set(node.id, node);
+    nodeMap.set(nodeKey, node);
   }
 
   // 2. Optional trail/phase cross-validation
@@ -123,51 +155,59 @@ export function validateGraph(
     }
 
     for (const node of nodes) {
+      const nodeKey = toTopicKey(node.trailId, node.id);
       const phaseIds = trailPhaseMap.get(node.trailId);
       if (!phaseIds) {
         errors.push(
-          `Trilha inexistente no tópico ${formatLocation(node.id, node.filePath)}: trailId "${node.trailId}" não encontrado em content/trails/.`,
+          `Trilha inexistente no tópico ${formatLocation(nodeKey, node.filePath)}: trailId "${node.trailId}" não encontrado em content/trails/.`,
         );
       } else if (!phaseIds.has(node.phaseId)) {
         errors.push(
-          `Fase inexistente no tópico ${formatLocation(node.id, node.filePath)}: phaseId "${node.phaseId}" não pertence à trilha "${node.trailId}".`,
+          `Fase inexistente no tópico ${formatLocation(nodeKey, node.filePath)}: phaseId "${node.phaseId}" não pertence à trilha "${node.trailId}".`,
         );
       }
     }
   }
 
-  // 3. Prerequisite integrity checks
-  const uniqueNodeList = Array.from(nodeMap.values());
+  // 3. Global prerequisite integrity checks
+  const uniqueEntries = Array.from(nodeMap.entries());
+  const normalizedPrereqsByKey = new Map<string, NormalizedPrereq[]>();
   let edgeCount = 0;
 
-  for (const node of uniqueNodeList) {
+  for (const [nodeKey, node] of uniqueEntries) {
     const seenPrereqs = new Set<string>();
+    const normalizedList: NormalizedPrereq[] = [];
 
-    for (const prereq of node.prerequisites) {
-      if (prereq === node.id) {
+    for (const prereqRef of node.prerequisites) {
+      const prereq = normalizePrereq(prereqRef, node.trailId);
+
+      if (prereq.key === nodeKey) {
         errors.push(
-          `Auto-dependência detectada: o tópico ${formatLocation(node.id, node.filePath)} lista a si mesmo como pré-requisito.`,
+          `Auto-dependência detectada: o tópico ${formatLocation(nodeKey, node.filePath)} lista a si mesmo como pré-requisito ("${prereqRef}").`,
         );
         continue;
       }
 
-      if (seenPrereqs.has(prereq)) {
+      if (seenPrereqs.has(prereq.key)) {
         errors.push(
-          `Pré-requisito duplicado no tópico ${formatLocation(node.id, node.filePath)}: "${prereq}" aparece mais de uma vez.`,
+          `Pré-requisito duplicado no tópico ${formatLocation(nodeKey, node.filePath)}: "${prereqRef}" (resolvido como "${prereq.key}") aparece mais de uma vez.`,
         );
         continue;
       }
-      seenPrereqs.add(prereq);
+      seenPrereqs.add(prereq.key);
 
-      if (!nodeMap.has(prereq)) {
+      if (!nodeMap.has(prereq.key)) {
         errors.push(
-          `Referência quebrada no tópico ${formatLocation(node.id, node.filePath)}: pré-requisito "${prereq}" não existe em content/topics/.`,
+          `Referência quebrada no tópico ${formatLocation(nodeKey, node.filePath)}: pré-requisito "${prereqRef}" (resolvido como "${prereq.key}") não existe em content/topics/.`,
         );
         continue;
       }
 
+      normalizedList.push(prereq);
       edgeCount += 1;
     }
+
+    normalizedPrereqsByKey.set(nodeKey, normalizedList);
   }
 
   if (errors.length > 0) {
@@ -183,21 +223,21 @@ export function validateGraph(
     };
   }
 
-  // 4. Kahn's algorithm + longest-path topological levels
+  // 4. Global Kahn's algorithm + longest-path topological levels
   const dependents = new Map<string, string[]>();
   const inDegree = new Map<string, number>();
   const levels: Record<string, number> = {};
 
-  for (const node of uniqueNodeList) {
-    dependents.set(node.id, []);
-    inDegree.set(node.id, node.prerequisites.length);
-    levels[node.id] = 0;
+  for (const [nodeKey] of uniqueEntries) {
+    dependents.set(nodeKey, []);
+    inDegree.set(nodeKey, normalizedPrereqsByKey.get(nodeKey)?.length ?? 0);
+    levels[nodeKey] = 0;
   }
 
-  for (const node of uniqueNodeList) {
-    for (const prereq of node.prerequisites) {
-      const list = dependents.get(prereq)!;
-      list.push(node.id);
+  for (const [nodeKey] of uniqueEntries) {
+    for (const prereq of normalizedPrereqsByKey.get(nodeKey) ?? []) {
+      const list = dependents.get(prereq.key)!;
+      list.push(nodeKey);
     }
   }
 
@@ -205,9 +245,9 @@ export function validateGraph(
     list.sort((a, b) => a.localeCompare(b));
   }
 
-  const queue = uniqueNodeList
-    .filter((node) => (inDegree.get(node.id) ?? 0) === 0)
-    .map((node) => node.id)
+  const queue = uniqueEntries
+    .map(([nodeKey]) => nodeKey)
+    .filter((nodeKey) => (inDegree.get(nodeKey) ?? 0) === 0)
     .sort((a, b) => a.localeCompare(b));
 
   const topologicalOrder: string[] = [];
@@ -232,11 +272,11 @@ export function validateGraph(
     }
   }
 
-  // 5. Cycle detection
-  if (topologicalOrder.length < uniqueNodeList.length) {
-    const remainingIds = uniqueNodeList
-      .filter((node) => (inDegree.get(node.id) ?? 0) > 0)
-      .map((node) => node.id)
+  // 5. Global cycle detection (including cross-trail cycles)
+  if (topologicalOrder.length < uniqueEntries.length) {
+    const remainingIds = uniqueEntries
+      .map(([nodeKey]) => nodeKey)
+      .filter((nodeKey) => (inDegree.get(nodeKey) ?? 0) > 0)
       .sort((a, b) => a.localeCompare(b));
 
     const cyclePath = findCyclePath(remainingIds, dependents);
@@ -262,17 +302,17 @@ export function validateGraph(
 
   // 6. Group nodes by topological level
   const nodesByLevel: Record<number, string[]> = {};
-  let maxLevel = uniqueNodeList.length === 0 ? -1 : 0;
+  let maxLevel = uniqueEntries.length === 0 ? -1 : 0;
 
-  for (const id of topologicalOrder) {
-    const level = levels[id];
+  for (const key of topologicalOrder) {
+    const level = levels[key];
     if (level > maxLevel) {
       maxLevel = level;
     }
     if (!nodesByLevel[level]) {
       nodesByLevel[level] = [];
     }
-    nodesByLevel[level].push(id);
+    nodesByLevel[level].push(key);
   }
 
   for (const levelKey of Object.keys(nodesByLevel)) {
@@ -282,11 +322,160 @@ export function validateGraph(
   return {
     valid: true,
     errors: [],
-    nodeCount: uniqueNodeList.length,
+    nodeCount: uniqueEntries.length,
     edgeCount,
     topologicalOrder,
     levels,
     maxLevel,
     nodesByLevel,
   };
+}
+
+export function buildTrailGraphs(
+  nodes: GraphNodeInput[],
+  trails: Trail[] = [],
+): GeneratedGraphsData {
+  const nodeMap = new Map<string, GraphNodeInput>();
+  const trailIdSet = new Set<string>();
+
+  for (const trail of trails) {
+    trailIdSet.add(trail.id);
+  }
+
+  for (const node of nodes) {
+    const nodeKey = toTopicKey(node.trailId, node.id);
+    nodeMap.set(nodeKey, node);
+    trailIdSet.add(node.trailId);
+  }
+
+  const orderedTrailIds = Array.from(trailIdSet).sort((a, b) =>
+    a.localeCompare(b),
+  );
+  const resultTrails: Record<string, TrailGraph> = {};
+
+  for (const trailId of orderedTrailIds) {
+    const localNodes = Array.from(nodeMap.entries())
+      .filter(([, node]) => node.trailId === trailId)
+      .sort(([a], [b]) => a.localeCompare(b));
+
+    const externalKeys = new Set<string>();
+    const edges: TrailGraphEdge[] = [];
+    const seenEdgeIds = new Set<string>();
+
+    for (const [localKey, localNode] of localNodes) {
+      for (const prereqRef of localNode.prerequisites) {
+        const prereq = normalizePrereq(prereqRef, trailId);
+        if (!nodeMap.has(prereq.key)) {
+          continue;
+        }
+
+        const edgeId = `${prereq.key}->${localKey}`;
+        if (seenEdgeIds.has(edgeId)) {
+          continue;
+        }
+        seenEdgeIds.add(edgeId);
+
+        if (prereq.isExternal) {
+          externalKeys.add(prereq.key);
+        }
+
+        edges.push({
+          id: edgeId,
+          source: prereq.key,
+          target: localKey,
+          isExternal: prereq.isExternal,
+        });
+      }
+    }
+
+    const sortedExternalKeys = Array.from(externalKeys).sort((a, b) =>
+      a.localeCompare(b),
+    );
+
+    const externalGraphNodes: TrailGraphNode[] = sortedExternalKeys.map(
+      (extKey) => {
+        const extNode = nodeMap.get(extKey)!;
+        return {
+          key: extKey,
+          id: extNode.id,
+          trailId: extNode.trailId,
+          title: extNode.title,
+          kind: 'external',
+          level: 0,
+        };
+      },
+    );
+
+    // Compute local node levels within the trail subgraph using Kahn's algorithm.
+    // External nodes are fixed at level 0 so dependent local nodes start at level >= 1.
+    const dependents = new Map<string, string[]>();
+    const inDegree = new Map<string, number>();
+    const levels = new Map<string, number>();
+
+    for (const extKey of sortedExternalKeys) {
+      dependents.set(extKey, []);
+      inDegree.set(extKey, 0);
+      levels.set(extKey, 0);
+    }
+
+    for (const [localKey] of localNodes) {
+      dependents.set(localKey, []);
+      inDegree.set(localKey, 0);
+      levels.set(localKey, 0);
+    }
+
+    for (const edge of edges) {
+      dependents.get(edge.source)?.push(edge.target);
+      inDegree.set(edge.target, (inDegree.get(edge.target) ?? 0) + 1);
+    }
+
+    for (const list of dependents.values()) {
+      list.sort((a, b) => a.localeCompare(b));
+    }
+
+    const queue = Array.from(inDegree.entries())
+      .filter(([, degree]) => degree === 0)
+      .map(([key]) => key)
+      .sort((a, b) => a.localeCompare(b));
+
+    let head = 0;
+    while (head < queue.length) {
+      const current = queue[head++];
+      const currentLevel = levels.get(current) ?? 0;
+
+      for (const next of dependents.get(current) ?? []) {
+        const candidateLevel = currentLevel + 1;
+        if (candidateLevel > (levels.get(next) ?? 0)) {
+          levels.set(next, candidateLevel);
+        }
+
+        const updatedDegree = (inDegree.get(next) ?? 0) - 1;
+        inDegree.set(next, updatedDegree);
+        if (updatedDegree === 0) {
+          queue.push(next);
+        }
+      }
+    }
+
+    const localGraphNodes: TrailGraphNode[] = localNodes
+      .map(([localKey, localNode]) => ({
+        key: localKey,
+        id: localNode.id,
+        trailId: localNode.trailId,
+        title: localNode.title,
+        kind: 'local' as const,
+        level: levels.get(localKey) ?? 0,
+      }))
+      .sort((a, b) => a.level - b.level || a.key.localeCompare(b.key));
+
+    edges.sort((a, b) => a.id.localeCompare(b.id));
+
+    resultTrails[trailId] = {
+      trailId,
+      nodes: [...externalGraphNodes, ...localGraphNodes],
+      edges,
+    };
+  }
+
+  return { trails: resultTrails };
 }

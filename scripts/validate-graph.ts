@@ -4,16 +4,27 @@ import { pathToFileURL } from 'node:url';
 import matter from 'gray-matter';
 import { topicSchema, trailSchema, type Trail } from '../src/schemas/content.ts';
 import {
+  buildTrailGraphs,
   validateGraph,
+  type GeneratedGraphsData,
   type GraphNodeInput,
   type GraphValidationResult,
 } from '../src/lib/graph.ts';
 
 export {
+  buildTrailGraphs,
   validateGraph,
+  type GeneratedGraphsData,
   type GraphNodeInput,
   type GraphValidationResult,
 };
+
+function writeGeneratedGraphs(rootDir: string, data: GeneratedGraphsData): string {
+  const outputPath = path.join(rootDir, 'src', 'generated', 'graphs.json');
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.writeFileSync(outputPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  return path.relative(rootDir, outputPath).replaceAll('\\', '/');
+}
 
 function formatZodIssues(
   issues: Array<{ path: PropertyKey[]; message: string }>,
@@ -132,7 +143,9 @@ export function validateWorkspaceGraph(
   }
 
   if (nodes.length === 0) {
+    const outputPath = writeGeneratedGraphs(rootDir, { trails: {} });
     console.log('Nenhum tópico encontrado em content/topics/. Grafo vazio válido.');
+    console.log(`- Grafos gerados em ${outputPath} (0 trilhas)`);
     return {
       valid: true,
       errors: [],
@@ -148,10 +161,15 @@ export function validateWorkspaceGraph(
   const result = validateGraph(nodes, trails);
 
   if (result.valid) {
+    const generatedGraphs = buildTrailGraphs(nodes, trails);
+    const outputPath = writeGeneratedGraphs(rootDir, generatedGraphs);
+    const trailCount = Object.keys(generatedGraphs.trails).length;
+
     console.log('Grafo de tópicos válido!');
     console.log(`- Tópicos: ${result.nodeCount}`);
     console.log(`- Arestas (pré-requisitos): ${result.edgeCount}`);
     console.log(`- Nível topológico máximo: ${result.maxLevel}`);
+    console.log(`- Grafos gerados em ${outputPath} (${trailCount} ${trailCount === 1 ? 'trilha' : 'trilhas'})`);
     console.log('- Distribuição por nível topológico:');
 
     for (let level = 0; level <= result.maxLevel; level += 1) {

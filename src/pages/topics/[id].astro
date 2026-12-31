@@ -9,14 +9,14 @@ import {
 import type { CanonicalRef, Review, Source } from '../../schemas/content.ts';
 
 export async function getStaticPaths() {
-  const { topics, entriesById, topicsById } = await loadValidatedCurriculum();
+  const { topics, entriesById, topicsByKey } = await loadValidatedCurriculum();
 
   return topics.map((topic) => ({
     params: { id: topic.id },
     props: {
       topic,
       entry: entriesById[topic.id],
-      topicsById,
+      topicsByKey,
     },
   }));
 }
@@ -24,10 +24,10 @@ export async function getStaticPaths() {
 interface Props {
   topic: CurriculumTopic;
   entry: CollectionEntry<'topics'>;
-  topicsById: Record<string, CurriculumTopic>;
+  topicsByKey: Record<string, CurriculumTopic>;
 }
 
-const { topic, entry, topicsById } = Astro.props;
+const { topic, entry, topicsByKey } = Astro.props;
 const { Content } = await render(entry);
 const data = entry.data;
 const hasBody = Boolean(entry.body && entry.body.trim().length > 0);
@@ -93,11 +93,11 @@ const reviewedDate = data.review.reviewedAt
   ? data.review.reviewedAt.toLocaleDateString('pt-BR')
   : null;
 
-const prerequisites = topic.prerequisites
-  .map((id) => topicsById[id])
+const prerequisites = topic.normalizedPrerequisites
+  .map((prereq) => topicsByKey[prereq.key])
   .filter((item): item is CurriculumTopic => Boolean(item));
-const dependents = topic.dependents
-  .map((id) => topicsById[id])
+const dependents = topic.dependentKeys
+  .map((key) => topicsByKey[key])
   .filter((item): item is CurriculumTopic => Boolean(item));
 ---
 
@@ -157,7 +157,7 @@ const dependents = topic.dependents
 
     <TopicProgressPanel
       client:load
-      topicId={topic.id}
+      topicId={topic.key}
       topicTitle={data.title}
     />
 
@@ -180,9 +180,14 @@ const dependents = topic.dependents
                 <li>
                   <a
                     href={item.href}
-                    class="inline-flex items-center gap-1.5 text-sm font-medium text-stone-800 underline-offset-2 hover:text-stone-950 hover:underline"
+                    class="inline-flex flex-wrap items-center gap-1.5 text-sm font-medium text-stone-800 underline-offset-2 hover:text-stone-950 hover:underline"
                   >
                     <span class="text-xs text-stone-400">Nível {item.level}</span>
+                    {item.trailId !== topic.trailId && (
+                      <span class="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium text-stone-500">
+                        {item.trailTitle}
+                      </span>
+                    )}
                     <span>{item.title}</span>
                   </a>
                 </li>
@@ -205,9 +210,14 @@ const dependents = topic.dependents
                 <li>
                   <a
                     href={item.href}
-                    class="inline-flex items-center gap-1.5 text-sm font-medium text-stone-800 underline-offset-2 hover:text-stone-950 hover:underline"
+                    class="inline-flex flex-wrap items-center gap-1.5 text-sm font-medium text-stone-800 underline-offset-2 hover:text-stone-950 hover:underline"
                   >
                     <span class="text-xs text-stone-400">Nível {item.level}</span>
+                    {item.trailId !== topic.trailId && (
+                      <span class="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium text-stone-500">
+                        {item.trailTitle}
+                      </span>
+                    )}
                     <span>{item.title}</span>
                   </a>
                 </li>

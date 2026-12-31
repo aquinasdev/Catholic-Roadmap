@@ -1,12 +1,22 @@
 import { getCollection, type CollectionEntry } from 'astro:content';
 import {
+  buildTrailGraphs,
   validateGraph,
   type GraphNodeInput,
   type GraphValidationResult,
+  type TrailGraph,
 } from './graph.ts';
-import type { TopicFrontmatter, Trail, TrailPhase } from '../schemas/content.ts';
+import {
+  normalizePrereq,
+  toTopicKey,
+  type NormalizedPrereq,
+  type TopicFrontmatter,
+  type Trail,
+  type TrailPhase,
+} from '../schemas/content.ts';
 
 export interface CurriculumTopic {
+  key: string;
   id: string;
   trailId: string;
   trailTitle: string;
@@ -16,7 +26,9 @@ export interface CurriculumTopic {
   title: string;
   summary: string;
   prerequisites: string[];
+  normalizedPrerequisites: NormalizedPrereq[];
   dependents: string[];
+  dependentKeys: string[];
   level: number;
   reviewStatus: TopicFrontmatter['review']['status'];
   href: string;
@@ -34,7 +46,9 @@ export interface ValidatedCurriculum {
   topics: CurriculumTopic[];
   trails: CurriculumTrail[];
   topicsById: Record<string, CurriculumTopic>;
+  topicsByKey: Record<string, CurriculumTopic>;
   entriesById: Record<string, CollectionEntry<'topics'>>;
+  trailGraphs: Record<string, TrailGraph>;
   validation: GraphValidationResult;
 }
 
@@ -71,6 +85,8 @@ export async function loadValidatedCurriculum(): Promise<ValidatedCurriculum> {
     throw new Error(`Grafo de tópicos inválido:\n${validation.errors.join('\n')}`);
   }
 
+  const generatedGraphs = buildTrailGraphs(nodes, trails);
+
   const trailMetaMap = new Map<string, CurriculumTrail>();
   const phaseMetaMap = new Map<string, TrailPhase>();
   for (const trail of trails) {
@@ -80,31 +96,54 @@ export async function loadValidatedCurriculum(): Promise<ValidatedCurriculum> {
     }
   }
 
-  const dependentsMap = new Map<string, string[]>();
+  const dependentKeysMap = new Map<string, string[]>();
+  const dependentIdsMap = new Map<string, string[]>();
+  const normalizedPrereqsMap = new Map<string, NormalizedPrereq[]>();
+
   for (const entry of topicEntries) {
-    dependentsMap.set(entry.data.id, []);
+    const key = toTopicKey(entry.data.trailId, entry.data.id);
+    dependentKeysMap.set(key, []);
+    dependentIdsMap.set(key, []);
+    normalizedPrereqsMap.set(
+      key,
+      entry.data.prerequisites.map((ref) =>
+        normalizePrereq(ref, entry.data.trailId),
+      ),
+    );
   }
+
   for (const entry of topicEntries) {
-    for (const prereqId of entry.data.prerequisites) {
-      const list = dependentsMap.get(prereqId);
-      if (list) {
-        list.push(entry.data.id);
+    const key = toTopicKey(entry.data.trailId, entry.data.id);
+    for (const prereq of normalizedPrereqsMap.get(key) ?? []) {
+      const keyList = dependentKeysMap.get(prereq.key);
+      if (keyList) {
+        keyList.push(key);
+      }
+      const idList = dependentIdsMap.get(prereq.key);
+      if (idList) {
+        idList.push(entry.data.id);
       }
     }
   }
-  for (const list of dependentsMap.values()) {
+
+  for (const list of dependentKeysMap.values()) {
+    list.sort((a, b) => a.localeCompare(b));
+  }
+  for (const list of dependentIdsMap.values()) {
     list.sort((a, b) => a.localeCompare(b));
   }
 
   const entriesById: Record<string, CollectionEntry<'topics'>> = {};
   const topics: CurriculumTopic[] = topicEntries.map((entry) => {
     const data = entry.data;
+    const key = toTopicKey(data.trailId, data.id);
     entriesById[data.id] = entry;
 
     const trailMeta = trailMetaMap.get(data.trailId);
     const phaseMeta = phaseMetaMap.get(`${data.trailId}::${data.phaseId}`);
 
     return {
+      key,
       id: data.id,
       trailId: data.trailId,
       trailTitle: trailMeta?.title ?? data.trailId,
@@ -114,8 +153,10 @@ export async function loadValidatedCurriculum(): Promise<ValidatedCurriculum> {
       title: data.title,
       summary: data.summary,
       prerequisites: [...data.prerequisites],
-      dependents: dependentsMap.get(data.id) ?? [],
-      level: validation.levels[data.id] ?? 0,
+      normalizedPrerequisites: normalizedPrereqsMap.get(key) ?? [],
+      dependents: dependentIdsMap.get(key) ?? [],
+      dependentKeys: dependentKeysMap.get(key) ?? [],
+      level: validation.levels[key] ?? 0,
       reviewStatus: data.review.status,
       href: `/topics/${data.id}`,
     };
@@ -140,19 +181,23 @@ export async function loadValidatedCurriculum(): Promise<ValidatedCurriculum> {
     if (a.order !== b.order) {
       return a.order - b.order;
     }
-    return a.id.localeCompare(b.id);
+    return a.key.localeCompare(b.key);
   });
 
   const topicsById: Record<string, CurriculumTopic> = {};
+  const topicsByKey: Record<string, CurriculumTopic> = {};
   for (const topic of topics) {
     topicsById[topic.id] = topic;
+    topicsByKey[topic.key] = topic;
   }
 
   return {
     topics,
     trails,
     topicsById,
+    topicsByKey,
     entriesById,
+    trailGraphs: generatedGraphs.trails,
     validation,
   };
 }

@@ -13,3 +13,10 @@ const topics = defineCollection({
 });
 
 export const collections = { trails, topics };
+
+export {
+  normalizePrereq,
+  prerequisiteRefSchema,
+  toTopicKey,
+  type NormalizedPrereq,
+} from './schemas/content';
