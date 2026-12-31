@@ -1,0 +1,14 @@
+{
+  "id": "fundamentos-da-fe",
+  "title": "Fundamentos da Fé",
+  "description": "Trilha introdutória sobre a harmonia entre fé e razão, a arquitetura da Revelação divina e o discernimento dos graus de autoridade doutrinária.",
+  "order": 1,
+  "phases": [
+    {
+      "id": "epistemologia-e-revelacao",
+      "title": "Epistemologia, Revelação e Autoridade",
+      "description": "Bases metodológicas do estudo católico: harmonia entre fé e razão, transmissão da Revelação divina e discernimento dos graus de autoridade doutrinária.",
+      "order": 1
+    }
+  ]
+}

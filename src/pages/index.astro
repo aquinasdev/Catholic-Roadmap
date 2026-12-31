@@ -1,0 +1,82 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import GraphView from '../components/GraphView.tsx';
+import TrailListMobile from '../components/TrailListMobile.tsx';
+import ProgressControls from '../components/ProgressControls.tsx';
+import { loadValidatedCurriculum } from '../lib/curriculum.ts';
+
+const { topics, trails, validation } = await loadValidatedCurriculum();
+const topicIds = topics.map((topic) => topic.id);
+const levelCount = validation.maxLevel >= 0 ? validation.maxLevel + 1 : 0;
+---
+
+<BaseLayout
+  title="Currículo Católico — Mapa de Estudos"
+  description="Trilha de estudos católicos organizada por pré-requisitos em grafo interativo e lista móvel por nível topológico."
+>
+  <div class="space-y-6">
+    <header class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+      <div class="max-w-2xl space-y-2">
+        <p class="text-xs font-semibold uppercase tracking-widest text-stone-500">
+          Trilha estruturada
+        </p>
+        <h1 class="text-3xl font-semibold tracking-tight text-stone-900 sm:text-4xl">
+          Currículo Católico
+        </h1>
+        <p class="text-sm leading-relaxed text-stone-600 sm:text-base">
+          Estude de cima para baixo respeitando os pré-requisitos definidos em
+          cada tópico. Clique em um nó para ver o resumo rápido ou abra a página
+          completa com mapa de autoridade, fontes oficiais e autoavaliação.
+        </p>
+      </div>
+
+      <dl class="flex flex-wrap gap-3 text-sm">
+        <div class="rounded-xl border border-stone-200 bg-white px-4 py-2.5 shadow-xs">
+          <dt class="text-[11px] font-medium uppercase tracking-wide text-stone-500">
+            Tópicos
+          </dt>
+          <dd class="mt-0.5 text-lg font-semibold text-stone-900">
+            {validation.nodeCount}
+          </dd>
+        </div>
+        <div class="rounded-xl border border-stone-200 bg-white px-4 py-2.5 shadow-xs">
+          <dt class="text-[11px] font-medium uppercase tracking-wide text-stone-500">
+            Conexões
+          </dt>
+          <dd class="mt-0.5 text-lg font-semibold text-stone-900">
+            {validation.edgeCount}
+          </dd>
+        </div>
+        <div class="rounded-xl border border-stone-200 bg-white px-4 py-2.5 shadow-xs">
+          <dt class="text-[11px] font-medium uppercase tracking-wide text-stone-500">
+            Níveis
+          </dt>
+          <dd class="mt-0.5 text-lg font-semibold text-stone-900">
+            {levelCount}
+          </dd>
+        </div>
+      </dl>
+    </header>
+
+    <ProgressControls client:load topicIds={topicIds} />
+
+    <section aria-label="Grafo interativo de tópicos" class="hidden md:block">
+      <GraphView
+        client:media="(min-width: 768px)"
+        topics={topics}
+        trails={trails}
+      />
+    </section>
+
+    <section
+      aria-label="Lista de tópicos agrupados por nível topológico"
+      class="block md:hidden"
+    >
+      <TrailListMobile
+        client:media="(max-width: 767px)"
+        topics={topics}
+        trails={trails}
+      />
+    </section>
+  </div>
+</BaseLayout>

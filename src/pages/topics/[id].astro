@@ -1,0 +1,495 @@
+---
+import { render, type CollectionEntry } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import TopicProgressPanel from '../../components/TopicProgressPanel.tsx';
+import {
+  loadValidatedCurriculum,
+  type CurriculumTopic,
+} from '../../lib/curriculum.ts';
+import type { CanonicalRef, Review, Source } from '../../schemas/content.ts';
+
+export async function getStaticPaths() {
+  const { topics, entriesById, topicsById } = await loadValidatedCurriculum();
+
+  return topics.map((topic) => ({
+    params: { id: topic.id },
+    props: {
+      topic,
+      entry: entriesById[topic.id],
+      topicsById,
+    },
+  }));
+}
+
+interface Props {
+  topic: CurriculumTopic;
+  entry: CollectionEntry<'topics'>;
+  topicsById: Record<string, CurriculumTopic>;
+}
+
+const { topic, entry, topicsById } = Astro.props;
+const { Content } = await render(entry);
+const data = entry.data;
+const hasBody = Boolean(entry.body && entry.body.trim().length > 0);
+
+const REVIEW_META: Record<Review['status'], { label: string; className: string }> = {
+  draft: {
+    label: 'Rascunho',
+    className: 'border-stone-300 bg-stone-100 text-stone-700',
+  },
+  'in-review': {
+    label: 'Em revisão',
+    className: 'border-amber-300 bg-amber-50 text-amber-900',
+  },
+  approved: {
+    label: 'Aprovado',
+    className: 'border-emerald-300 bg-emerald-50 text-emerald-900',
+  },
+  'needs-revision': {
+    label: 'Precisa de revisão',
+    className: 'border-red-300 bg-red-50 text-red-900',
+  },
+};
+
+const CANONICAL_REF_LABELS: Record<CanonicalRef['type'], string> = {
+  cic: 'CIC',
+  scripture: 'Sagrada Escritura',
+  council: 'Concílio',
+  encyclical: 'Encíclica',
+  'apostolic-document': 'Documento apostólico',
+  'church-father': 'Padre da Igreja',
+  'canon-law': 'Direito Canônico',
+  other: 'Outra referência',
+};
+
+const SOURCE_ACCESS_META: Record<
+  Source['accessType'],
+  { label: string; className: string }
+> = {
+  'official-free': {
+    label: 'Fonte oficial gratuita',
+    className: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+  },
+  'public-domain': {
+    label: 'Domínio público',
+    className: 'border-sky-200 bg-sky-50 text-sky-800',
+  },
+  'external-free': {
+    label: 'Acesso gratuito externo',
+    className: 'border-stone-200 bg-stone-100 text-stone-700',
+  },
+  'paid-book': {
+    label: 'Obra paga',
+    className: 'border-amber-200 bg-amber-50 text-amber-800',
+  },
+  'reference-only': {
+    label: 'Apenas referência bibliográfica',
+    className: 'border-stone-200 bg-stone-50 text-stone-600',
+  },
+};
+
+const reviewMeta = REVIEW_META[data.review.status];
+const reviewedDate = data.review.reviewedAt
+  ? data.review.reviewedAt.toLocaleDateString('pt-BR')
+  : null;
+
+const prerequisites = topic.prerequisites
+  .map((id) => topicsById[id])
+  .filter((item): item is CurriculumTopic => Boolean(item));
+const dependents = topic.dependents
+  .map((id) => topicsById[id])
+  .filter((item): item is CurriculumTopic => Boolean(item));
+---
+
+<BaseLayout title={`${data.title} — Currículo Católico`} description={data.summary}>
+  <article class="mx-auto max-w-4xl space-y-8">
+    <nav aria-label="Breadcrumb" class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2 text-xs text-stone-600">
+        <a
+          href="/"
+          class="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 font-medium text-stone-700 transition hover:bg-stone-50 hover:text-stone-950"
+        >
+          ← Voltar ao mapa
+        </a>
+        <span aria-hidden="true" class="text-stone-400">/</span>
+        <span>{topic.trailTitle}</span>
+        <span aria-hidden="true" class="text-stone-400">/</span>
+        <span>{topic.phaseTitle}</span>
+        <span aria-hidden="true" class="text-stone-400">/</span>
+        <span class="font-medium text-stone-800">Nível {topic.level}</span>
+      </div>
+
+      <span
+        class={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${reviewMeta.className}`}
+      >
+        Revisão: {reviewMeta.label}
+      </span>
+    </nav>
+
+    <header class="space-y-3 border-b border-stone-200 pb-6">
+      <h1 class="text-3xl font-semibold tracking-tight text-stone-900 sm:text-4xl">
+        {data.title}
+      </h1>
+      <p class="text-base leading-relaxed text-stone-600 sm:text-lg">
+        {data.summary}
+      </p>
+
+      {(data.review.reviewer || reviewedDate || data.review.notes) && (
+        <div class="rounded-xl border border-stone-200 bg-stone-100/70 px-4 py-2.5 text-xs text-stone-600">
+          <div class="flex flex-wrap gap-x-4 gap-y-1">
+            {data.review.reviewer && (
+              <span>
+                <strong class="font-medium text-stone-800">Revisor:</strong>{' '}
+                {data.review.reviewer}
+              </span>
+            )}
+            {reviewedDate && (
+              <span>
+                <strong class="font-medium text-stone-800">Data:</strong>{' '}
+                {reviewedDate}
+              </span>
+            )}
+          </div>
+          {data.review.notes && <p class="mt-1">{data.review.notes}</p>}
+        </div>
+      )}
+    </header>
+
+    <TopicProgressPanel
+      client:load
+      topicId={topic.id}
+      topicTitle={data.title}
+    />
+
+    {(prerequisites.length > 0 || dependents.length > 0) && (
+      <section
+        aria-label="Relações no grafo de estudos"
+        class="grid gap-4 sm:grid-cols-2"
+      >
+        <div class="rounded-xl border border-stone-200 bg-white p-4 shadow-xs">
+          <h2 class="text-xs font-semibold uppercase tracking-wide text-stone-500">
+            Pré-requisitos
+          </h2>
+          {prerequisites.length === 0 ? (
+            <p class="mt-2 text-sm text-stone-500">
+              Este tópico não exige pré-requisitos anteriores.
+            </p>
+          ) : (
+            <ul class="mt-2.5 space-y-1.5">
+              {prerequisites.map((item) => (
+                <li>
+                  <a
+                    href={item.href}
+                    class="inline-flex items-center gap-1.5 text-sm font-medium text-stone-800 underline-offset-2 hover:text-stone-950 hover:underline"
+                  >
+                    <span class="text-xs text-stone-400">Nível {item.level}</span>
+                    <span>{item.title}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div class="rounded-xl border border-stone-200 bg-white p-4 shadow-xs">
+          <h2 class="text-xs font-semibold uppercase tracking-wide text-stone-500">
+            Desbloqueia
+          </h2>
+          {dependents.length === 0 ? (
+            <p class="mt-2 text-sm text-stone-500">
+              Nenhum tópico posterior depende diretamente deste no momento.
+            </p>
+          ) : (
+            <ul class="mt-2.5 space-y-1.5">
+              {dependents.map((item) => (
+                <li>
+                  <a
+                    href={item.href}
+                    class="inline-flex items-center gap-1.5 text-sm font-medium text-stone-800 underline-offset-2 hover:text-stone-950 hover:underline"
+                  >
+                    <span class="text-xs text-stone-400">Nível {item.level}</span>
+                    <span>{item.title}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+    )}
+
+    {hasBody && (
+      <section
+        aria-label="Exposição do tópico"
+        class="rounded-2xl border border-stone-200 bg-white p-6 shadow-xs sm:p-8"
+      >
+        <div class="topic-prose">
+          <Content />
+        </div>
+      </section>
+    )}
+
+    <section aria-labelledby="mapa-autoridade-heading" class="space-y-4">
+      <div>
+        <h2
+          id="mapa-autoridade-heading"
+          class="text-2xl font-semibold tracking-tight text-stone-900"
+        >
+          Mapa de Autoridade
+        </h2>
+        <p class="mt-1 text-sm text-stone-600">
+          Distinção clara entre ensinamento vinculante, tradições teológicas
+          legítimas e práticas devocionais.
+        </p>
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-3">
+        <section
+          aria-labelledby="bloco-doutrina"
+          class="flex flex-col rounded-2xl border-2 border-emerald-200 bg-emerald-50/50 p-5"
+        >
+          <div class="border-b border-emerald-200/80 pb-3">
+            <h3
+              id="bloco-doutrina"
+              class="text-base font-semibold text-emerald-950"
+            >
+              Doutrina
+            </h3>
+            <p class="mt-0.5 text-xs text-emerald-800">
+              Ensinamento vinculante do Magistério
+            </p>
+          </div>
+          {data.authorityMap.doctrine.length === 0 ? (
+            <p class="mt-3 text-sm text-emerald-900/70">
+              Nenhum item listado.
+            </p>
+          ) : (
+            <ul class="mt-3 list-disc space-y-2 pl-4 text-sm leading-relaxed text-stone-800">
+              {data.authorityMap.doctrine.map((item) => (
+                <li>{item}</li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section
+          aria-labelledby="bloco-escolas"
+          class="flex flex-col rounded-2xl border-2 border-sky-200 bg-sky-50/50 p-5"
+        >
+          <div class="border-b border-sky-200/80 pb-3">
+            <h3
+              id="bloco-escolas"
+              class="text-base font-semibold text-sky-950"
+            >
+              Escolas Teológicas
+            </h3>
+            <p class="mt-0.5 text-xs text-sky-800">
+              Tradições e sínteses teológicas legítimas
+            </p>
+          </div>
+          {data.authorityMap.theologicalSchools.length === 0 ? (
+            <p class="mt-3 text-sm text-sky-900/70">
+              Nenhum item listado.
+            </p>
+          ) : (
+            <ul class="mt-3 list-disc space-y-2 pl-4 text-sm leading-relaxed text-stone-800">
+              {data.authorityMap.theologicalSchools.map((item) => (
+                <li>{item}</li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section
+          aria-labelledby="bloco-devocao"
+          class="flex flex-col rounded-2xl border-2 border-amber-200 bg-amber-50/50 p-5"
+        >
+          <div class="border-b border-amber-200/80 pb-3">
+            <h3
+              id="bloco-devocao"
+              class="text-base font-semibold text-amber-950"
+            >
+              Devoção
+            </h3>
+            <p class="mt-0.5 text-xs text-amber-800">
+              Piedade, espiritualidade e vivência devocional
+            </p>
+          </div>
+          {data.authorityMap.devotion.length === 0 ? (
+            <p class="mt-3 text-sm text-amber-900/70">
+              Nenhum item listado.
+            </p>
+          ) : (
+            <ul class="mt-3 list-disc space-y-2 pl-4 text-sm leading-relaxed text-stone-800">
+              {data.authorityMap.devotion.map((item) => (
+                <li>{item}</li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+    </section>
+
+    <section aria-labelledby="fontes-oficiais-heading" class="space-y-5">
+      <div>
+        <h2
+          id="fontes-oficiais-heading"
+          class="text-2xl font-semibold tracking-tight text-stone-900"
+        >
+          Fontes Oficiais e Referências
+        </h2>
+        <p class="mt-1 text-sm text-stone-600">
+          Indicações bibliográficas e links oficiais para consulta direta nas
+          fontes primárias.
+        </p>
+      </div>
+
+      {data.canonicalRefs.length > 0 && (
+        <div class="space-y-3 rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+          <h3 class="text-sm font-semibold uppercase tracking-wide text-stone-700">
+            Referências Canônicas
+          </h3>
+          <ul class="divide-y divide-stone-100">
+            {data.canonicalRefs.map((item) => (
+              <li class="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
+                <div class="space-y-0.5">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-semibold text-stone-700">
+                      {CANONICAL_REF_LABELS[item.type]}
+                    </span>
+                    <span class="text-sm font-semibold text-stone-900">
+                      {item.label}
+                    </span>
+                  </div>
+                  <p class="text-xs text-stone-600">{item.ref}</p>
+                </div>
+
+                {item.url && (
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="shrink-0 text-xs font-medium text-stone-800 underline underline-offset-2 hover:text-amber-800"
+                  >
+                    Abrir referência ↗
+                  </a>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div class="space-y-3 rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+        <h3 class="text-sm font-semibold uppercase tracking-wide text-stone-700">
+          Fontes e Leituras Indicadas
+        </h3>
+        {data.sources.length === 0 ? (
+          <p class="text-sm text-stone-500">
+            Nenhuma fonte oficial cadastrada para este tópico ainda.
+          </p>
+        ) : (
+          <ul class="divide-y divide-stone-100">
+            {data.sources.map((source) => {
+              const accessMeta = SOURCE_ACCESS_META[source.accessType];
+              return (
+                <li class="flex flex-col gap-2 py-3.5 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between">
+                  <div class="space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-sm font-semibold text-stone-900">
+                        {source.title}
+                      </span>
+                      <span
+                        class={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${accessMeta.className}`}
+                      >
+                        {accessMeta.label}
+                      </span>
+                    </div>
+                    {source.author && (
+                      <p class="text-xs font-medium text-stone-600">
+                        {source.author}
+                      </p>
+                    )}
+                    {source.notes && (
+                      <p class="text-xs leading-relaxed text-stone-600">
+                        {source.notes}
+                      </p>
+                    )}
+                  </div>
+
+                  {source.url && (
+                    <a
+                      href={source.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="shrink-0 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-medium text-stone-800 transition hover:bg-stone-100"
+                    >
+                      Acessar fonte ↗
+                    </a>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </section>
+
+    <section aria-labelledby="autoavaliacao-heading" class="space-y-4">
+      <div>
+        <h2
+          id="autoavaliacao-heading"
+          class="text-2xl font-semibold tracking-tight text-stone-900"
+        >
+          Perguntas de Autoavaliação
+        </h2>
+        <p class="mt-1 text-sm text-stone-600">
+          Use estas perguntas para verificar sua compreensão antes de avançar
+          para os próximos tópicos.
+        </p>
+      </div>
+
+      {data.selfCheck.length === 0 ? (
+        <div class="rounded-2xl border border-stone-200 bg-white p-5 text-sm text-stone-500 shadow-xs">
+          Nenhuma pergunta de autoavaliação cadastrada para este tópico ainda.
+        </div>
+      ) : (
+        <ol class="space-y-3">
+          {data.selfCheck.map((item, index) => (
+            <li class="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+              <div class="flex items-start gap-3">
+                <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-stone-900 text-xs font-semibold text-white">
+                  {index + 1}
+                </span>
+                <div class="min-w-0 flex-1 space-y-2">
+                  <p class="text-sm font-medium leading-relaxed text-stone-900 sm:text-base">
+                    {item.question}
+                  </p>
+                  {item.guidance && (
+                    <details class="group rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2">
+                      <summary class="cursor-pointer select-none text-xs font-semibold text-stone-700 hover:text-stone-950">
+                        Ver orientação de resposta
+                      </summary>
+                      <p class="mt-2 border-t border-stone-200 pt-2 text-sm leading-relaxed text-stone-700">
+                        {item.guidance}
+                      </p>
+                    </details>
+                  )}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+
+    <div class="flex justify-start border-t border-stone-200 pt-6">
+      <a
+        href="/"
+        class="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-800 shadow-xs transition hover:bg-stone-50"
+      >
+        ← Voltar ao mapa de estudos
+      </a>
+    </div>
+  </article>
+</BaseLayout>
